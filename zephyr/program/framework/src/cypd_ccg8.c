@@ -455,6 +455,54 @@ void clear_erp_progress(void)
 	pd_epr_in_progress &= EPR_PROCESS_MASK;
 }
 
+void clear_epr_port_progress(int port_idx)
+{
+	pd_epr_in_progress &= ~BIT(port_idx);
+}
+
+#define EPR_VCONN_HANDBACK_TIMEOUT (1000 * MSEC)
+
+static void epr_vconn_handback_timeout_deferred(void)
+{
+	int port_idx;
+	bool retry = false;
+
+	for (port_idx = 0; port_idx < PD_PORT_COUNT; port_idx++) {
+		if (pd_port_states[port_idx].vconn_handback_pending) {
+			CPRINTS("C%d VCONN handback timeout, continuing EPR entry",
+				port_idx);
+			pd_port_states[port_idx].vconn_handback_pending = false;
+			retry = true;
+		}
+	}
+
+	if (retry)
+		enter_epr_mode();
+}
+DECLARE_DEFERRED(epr_vconn_handback_timeout_deferred);
+
+void cypd_epr_vconn_handback_complete(int port_idx)
+{
+	int i;
+	bool any_pending = false;
+
+	if (!pd_port_states[port_idx].vconn_handback_pending)
+		return;
+
+	pd_port_states[port_idx].vconn_handback_pending = false;
+
+	for (i = 0; i < PD_PORT_COUNT; i++) {
+		if (pd_port_states[i].vconn_handback_pending) {
+			any_pending = true;
+			break;
+		}
+	}
+	if (!any_pending)
+		hook_call_deferred(&epr_vconn_handback_timeout_deferred_data, -1);
+
+	cypd_enter_epr_mode(100);
+}
+
 static void epr_flow_pending_deferred(void)
 {
 	int port_idx;
@@ -632,6 +680,46 @@ void enter_epr_mode(void)
 			(pd_port_states[port_idx].power_role == PD_ROLE_SINK) &&
 			(pd_port_states[port_idx].epr_active == 0) &&
 			(pd_port_states[port_idx].epr_support == 1)) {
+
+			/*
+			 * Layer 2: Hard-reset loop guard.
+			 * Abort EPR entry once this connection hits the hard-reset limit
+			 * and stay on the negotiated SPR contract until physical unplug.
+			 */
+			if (pd_port_states[port_idx].epr_hard_reset_count >=
+			    CONFIG_EPR_ENTRY_HARD_RESET_LIMIT) {
+				if (!pd_port_states[port_idx].epr_hard_reset_logged) {
+					CPRINTS("C%d EPR entry aborted after %d hard resets, staying on SPR",
+						port_idx,
+						pd_port_states[port_idx].epr_hard_reset_count);
+					pd_port_states[port_idx].epr_hard_reset_logged = true;
+				}
+				pd_port_states[port_idx].epr_support = 0;
+				continue;
+			}
+
+			/*
+			 * Layer 1: Pre-EPR VCONN handback.
+			 * If the laptop holds VCONN and the partner's Discover Identity
+			 * indicates a pure power source (no USB host, no USB device, not
+			 * modal), hand VCONN back before initiating EPR entry.
+			 */
+			if (pd_port_states[port_idx].vconn_handback_pending)
+				continue;
+
+			if (pd_port_states[port_idx].vconn_source &&
+			    pd_port_states[port_idx].partner_pure_power_source &&
+			    !pd_port_states[port_idx].vconn_handback_attempted) {
+				CPRINTS("C%d hand VCONN back before EPR entry", port_idx);
+				pd_port_states[port_idx].vconn_handback_pending = true;
+				pd_port_states[port_idx].vconn_handback_attempted = true;
+				cypd_write_reg8(PORT_TO_CONTROLLER(port_idx),
+						CCG_PD_CONTROL_REG(PORT_TO_CONTROLLER_PORT(port_idx)),
+						CCG_PD_CMD_TRG_VCONN_SWAP);
+				hook_call_deferred(&epr_vconn_handback_timeout_deferred_data,
+						   EPR_VCONN_HANDBACK_TIMEOUT);
+				continue;
+			}
 
 			/* BIT(6),BIT(7): epr in progress, BIT(0) - BIT(5) which port */
 			pd_epr_in_progress |= (BIT(port_idx) + ENTER_EPR);

@@ -1150,6 +1150,17 @@ static void clear_port_state(int controller, int port)
 	pd_port_states[port_idx].epr_active = 0;
 	pd_port_states[port_idx].epr_support = 0;
 	pd_port_states[port_idx].epr_retry_count = 0;
+#ifdef CONFIG_PD_CCG8_EPR
+	/*
+	 * Do not clear epr_hard_reset_count or epr_hard_reset_logged here:
+	 * they must persist across hard resets and are cleared only on
+	 * physical CCG_RESPONSE_PORT_DISCONNECT.
+	 */
+	pd_port_states[port_idx].vconn_source = false;
+	pd_port_states[port_idx].vconn_handback_pending = false;
+	pd_port_states[port_idx].vconn_handback_attempted = false;
+	pd_port_states[port_idx].partner_pure_power_source = false;
+#endif
 	pd_port_states[port_idx].cc = POLARITY_CC1;
 	pd_port_states[port_idx].c_state = 0;
 	pd_port_states[port_idx].current = 0;
@@ -1878,6 +1889,33 @@ void cypd_handle_vdm(int controller, int port, uint8_t *data, int len)
 	if (!cypd_contoller_is_powered(controller))
 		return;
 
+#ifdef CONFIG_PD_CCG8_EPR
+	/*
+	 * Identify pure power sources (no USB host, no USB device, not modal)
+	 * from the partner's SOP Discover Identity ACK ID Header VDO.
+	 */
+	if (len >= 12 && data[2] == CCG_DM_CTRL_SOP) {
+		uint32_t vdm_hdr = (uint32_t)data[4] |
+				   ((uint32_t)data[5] << 8) |
+				   ((uint32_t)data[6] << 16) |
+				   ((uint32_t)data[7] << 24);
+
+		if (PD_VDO_SVDM(vdm_hdr) &&
+		    PD_VDO_VID(vdm_hdr) == USB_SID_PD &&
+		    PD_VDO_CMD(vdm_hdr) == CMD_DISCOVER_IDENT &&
+		    PD_VDO_CMDT(vdm_hdr) == CMDT_RSP_ACK) {
+			uint32_t idh = (uint32_t)data[8] |
+				       ((uint32_t)data[9] << 8) |
+				       ((uint32_t)data[10] << 16) |
+				       ((uint32_t)data[11] << 24);
+			int port_idx = (controller << 1) + port;
+
+			pd_port_states[port_idx].partner_pure_power_source =
+				((idh & PD_IDH_NON_POWER_MASK) == 0);
+		}
+	}
+#endif
+
 	for (i = 0; i < sizeof(framework_vdm_hdr_match)/sizeof(struct match_vdm_header); i++) {
 		if (framework_vdm_hdr_match[i].idx >= len) {
 			continue;
@@ -2010,6 +2048,10 @@ void cypd_port_int(int controller, int port)
 			power_button_simulate_press(1);
 			alert_press = 0;
 		}
+#ifdef CONFIG_PD_CCG8_EPR
+		pd_port_states[port_idx].epr_hard_reset_count = 0;
+		pd_port_states[port_idx].epr_hard_reset_logged = false;
+#endif
 		CPRINTS("PORT_DISCONNECT");
 		__fallthrough;
 	case CCG_RESPONSE_HARD_RESET_RX:
@@ -2021,6 +2063,21 @@ void cypd_port_int(int controller, int port)
 			CPRINTS("TYPE_C_ERROR_RECOVERY");
 		if (data2[0] == CCG_RESPONSE_HARD_RESET_SENT)
 			CPRINTS("CCG_RESPONSE_HARD_RESET_SENT");
+
+#ifdef CONFIG_PD_CCG8_EPR
+		if ((data2[0] == CCG_RESPONSE_HARD_RESET_SENT ||
+		     data2[0] == CCG_RESPONSE_HARD_RESET_RX) &&
+		    (((epr_progress_status() & ENTER_EPR) &&
+		      (epr_progress_status() & BIT(port_idx))) ||
+		     pd_port_states[port_idx].vconn_handback_pending)) {
+			if (pd_port_states[port_idx].epr_hard_reset_count < UINT8_MAX)
+				pd_port_states[port_idx].epr_hard_reset_count++;
+			CPRINTS("P%d hard reset during EPR entry (%d/%d)",
+				port_idx,
+				pd_port_states[port_idx].epr_hard_reset_count,
+				CONFIG_EPR_ENTRY_HARD_RESET_LIMIT);
+		}
+#endif /* CONFIG_PD_CCG8_EPR */
 
 #ifdef CONFIG_PLATFORM_EC_FRAMEWORK_LAPTOP_16
 		/* Assert prochot until the PMF is updated (Only sink role needs to do this) */
@@ -2035,6 +2092,10 @@ void cypd_port_int(int controller, int port)
 			set_gpu_gpio(GPIO_FUNC_ACDC, 0);
 		}
 #endif /* CONFIG_PLATFORM_EC_FRAMEWORK_LAPTOP_16 */
+
+#ifdef CONFIG_PD_CCG8_EPR
+		clear_epr_port_progress(port_idx);
+#endif
 
 		cypd_update_port_state(controller, port);
 		/* make sure the type-c state is cleared */
@@ -2055,6 +2116,24 @@ void cypd_port_int(int controller, int port)
 
 #endif
 		break;
+#ifdef CONFIG_PD_CCG8_EPR
+	case CCG_RESPONSE_SWAP_COMPLETE:
+		if (response_len >= 1) {
+			i2c_read_offset16_block(i2c_port, addr_flags,
+				CCG_READ_DATA_MEMORY_REG(port, 0), data2,
+				MIN(response_len, 32));
+			if (verbose_msg_logging)
+				CPRINTS("P%d SWAP_COMPLETE 0x%02x", port_idx, data2[0]);
+			if (data2[0] == CCG_SWAP_COMPLETE_VCONN_OK) {
+				pd_port_states[port_idx].vconn_source =
+					!pd_port_states[port_idx].vconn_source;
+				if (pd_port_states[port_idx].vconn_handback_pending &&
+				    !pd_port_states[port_idx].vconn_source)
+					cypd_epr_vconn_handback_complete(port_idx);
+			}
+		}
+		break;
+#endif /* CONFIG_PD_CCG8_EPR */
 	case CCG_RESPONSE_PORT_CONNECT:
 		CPRINTS("CYPD_RESPONSE_PORT_CONNECT %d", port_idx);
 		record_ucsi_connector_change_event(controller, port);

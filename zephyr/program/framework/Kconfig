@@ -88,6 +88,15 @@ config PD_CCG8_EPR
 		Support Cypress CCG8 EPR function, this featurn can
 		support more higer powerful adp.
 
+config EPR_ENTRY_HARD_RESET_LIMIT
+	int "Maximum hard resets during EPR entry before falling back to SPR"
+	default 2
+	depends on PD_CCG8_EPR
+	help
+		Number of hard resets observed while EPR entry is in progress on a
+		port before the EC aborts EPR entry and stays on the negotiated
+		SPR contract until physical port disconnect.
+
 config PD_CHIP_CCG6
 	bool "Select CCG6 PD chip"
 	default n

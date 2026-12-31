@@ -247,6 +247,16 @@
 #define EXIT_EPR BIT(6)
 #define ENTER_EPR BIT(7)
 #define EPR_PROCESS_MASK (EXIT_EPR + ENTER_EPR)
+
+/* CCG_RESPONSE_SWAP_COMPLETE payload byte 0: [3:0]=swap type (2=VCONN), [7:4]=status (0=OK) */
+#define CCG_SWAP_COMPLETE_VCONN_OK	0x02
+
+/* USB-PD Discover Identity ID Header VDO bits for non-power capabilities */
+#define PD_IDH_USB_HOST			BIT(31)
+#define PD_IDH_USB_DEVICE		BIT(30)
+#define PD_IDH_MODAL_OPERATION		BIT(26)
+#define PD_IDH_NON_POWER_MASK \
+	(PD_IDH_USB_HOST | PD_IDH_USB_DEVICE | PD_IDH_MODAL_OPERATION)
 #endif
 
 enum epr_event_type {
@@ -565,6 +575,14 @@ struct pd_port_current_state_t {
 	uint8_t epr_active;
 	uint8_t epr_support;
 	uint8_t epr_retry_count;
+#ifdef CONFIG_PD_CCG8_EPR
+	uint8_t epr_hard_reset_count;
+	bool epr_hard_reset_logged;
+	bool vconn_source;
+	bool vconn_handback_pending;
+	bool vconn_handback_attempted;
+	bool partner_pure_power_source;
+#endif
 	int safety_table[TYPEC_SAFETY_LEVEL_COUNT];
 	bool rdo_mismatch;
 	int max_operating_current;
@@ -1028,6 +1046,20 @@ void clear_erp_progress_mask(void);
  * fully clear EPR Status
  */
 void clear_erp_progress(void);
+
+/**
+ * Clear EPR in-progress bit for a single port
+ *
+ * @param port_idx	PD port index
+ */
+void clear_epr_port_progress(int port_idx);
+
+/**
+ * Notify EPR state machine that pre-EPR VCONN handback completed
+ *
+ * @param port_idx	PD port index
+ */
+void cypd_epr_vconn_handback_complete(int port_idx);
 
 /**
  * Update EPR Progress status when epr event trigger
