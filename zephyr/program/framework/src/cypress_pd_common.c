@@ -2072,8 +2072,11 @@ void cypd_port_int(int controller, int port)
 		     data2[0] == CCG_RESPONSE_HARD_RESET_RX) &&
 		    (((epr_progress_status() & ENTER_EPR) &&
 		      (epr_progress_status() & BIT(port_idx))) ||
-		     pd_port_states[port_idx].epr_partner ==
-		     EPR_PARTNER_VCONN_SWAP_SENT)) {
+		     (pd_port_states[port_idx].epr_partner ==
+		      EPR_PARTNER_VCONN_SWAP_SENT &&
+		      pd_port_states[port_idx].vconn_source &&
+		      pd_port_states[port_idx].epr_vconn_wait <
+		      EPR_VCONN_WAIT_MAX))) {
 			if (pd_port_states[port_idx].epr_hard_reset_count < UINT8_MAX)
 				pd_port_states[port_idx].epr_hard_reset_count++;
 			CPRINTS("P%d hard reset during EPR entry (%d/%d)",
@@ -2123,14 +2126,17 @@ void cypd_port_int(int controller, int port)
 #ifdef CONFIG_PD_CCG8_EPR
 	case CCG_RESPONSE_SWAP_COMPLETE:
 		if (response_len >= 1) {
-			i2c_read_offset16_block(i2c_port, addr_flags,
+			rv = i2c_read_offset16_block(i2c_port, addr_flags,
 				CCG_READ_DATA_MEMORY_REG(port, 0), data2,
 				MIN(response_len, 32));
-			if (verbose_msg_logging)
-				CPRINTS("P%d SWAP_COMPLETE 0x%02x", port_idx, data2[0]);
-			if (data2[0] == CCG_SWAP_COMPLETE_VCONN_OK)
-				pd_port_states[port_idx].vconn_source =
-					!pd_port_states[port_idx].vconn_source;
+			if (rv == EC_SUCCESS) {
+				if (verbose_msg_logging)
+					CPRINTS("P%d SWAP_COMPLETE 0x%02x",
+						port_idx, data2[0]);
+				if (data2[0] == CCG_SWAP_COMPLETE_VCONN_OK)
+					pd_port_states[port_idx].vconn_source =
+						!pd_port_states[port_idx].vconn_source;
+			}
 		}
 		break;
 #endif /* CONFIG_PD_CCG8_EPR */

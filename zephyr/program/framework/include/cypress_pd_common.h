@@ -265,6 +265,9 @@ enum epr_partner_kind {
 	EPR_PARTNER_DATA,
 	EPR_PARTNER_VCONN_SWAP_SENT,
 };
+
+/* Wait at most 1 s (10 * 100 ms) for Discover Identity / pre-EPR VCONN handback */
+#define EPR_VCONN_WAIT_MAX	10
 #endif
 
 enum epr_event_type {

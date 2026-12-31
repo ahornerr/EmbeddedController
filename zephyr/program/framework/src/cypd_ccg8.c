@@ -611,9 +611,6 @@ ready_success:
 }
 #endif
 
-/* Wait at most 1 s (10 * 100 ms) for Discover Identity / pre-EPR VCONN handback */
-#define EPR_VCONN_WAIT_MAX	10
-
 static bool epr_wait_for_vconn(int port_idx)
 {
 	struct pd_port_current_state_t *state = &pd_port_states[port_idx];
