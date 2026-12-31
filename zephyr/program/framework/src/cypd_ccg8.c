@@ -460,49 +460,6 @@ void clear_epr_port_progress(int port_idx)
 	pd_epr_in_progress &= ~BIT(port_idx);
 }
 
-#define EPR_VCONN_HANDBACK_TIMEOUT (1000 * MSEC)
-
-static void epr_vconn_handback_timeout_deferred(void)
-{
-	int port_idx;
-	bool retry = false;
-
-	for (port_idx = 0; port_idx < PD_PORT_COUNT; port_idx++) {
-		if (pd_port_states[port_idx].vconn_handback_pending) {
-			CPRINTS("C%d VCONN handback timeout, continuing EPR entry",
-				port_idx);
-			pd_port_states[port_idx].vconn_handback_pending = false;
-			retry = true;
-		}
-	}
-
-	if (retry)
-		enter_epr_mode();
-}
-DECLARE_DEFERRED(epr_vconn_handback_timeout_deferred);
-
-void cypd_epr_vconn_handback_complete(int port_idx)
-{
-	int i;
-	bool any_pending = false;
-
-	if (!pd_port_states[port_idx].vconn_handback_pending)
-		return;
-
-	pd_port_states[port_idx].vconn_handback_pending = false;
-
-	for (i = 0; i < PD_PORT_COUNT; i++) {
-		if (pd_port_states[i].vconn_handback_pending) {
-			any_pending = true;
-			break;
-		}
-	}
-	if (!any_pending)
-		hook_call_deferred(&epr_vconn_handback_timeout_deferred_data, -1);
-
-	cypd_enter_epr_mode(100);
-}
-
 static void epr_flow_pending_deferred(void)
 {
 	int port_idx;
@@ -654,9 +611,34 @@ ready_success:
 }
 #endif
 
+/* Wait at most 1 s (10 * 100 ms) for Discover Identity / pre-EPR VCONN handback */
+#define EPR_VCONN_WAIT_MAX	10
+
+static bool epr_wait_for_vconn(int port_idx)
+{
+	struct pd_port_current_state_t *state = &pd_port_states[port_idx];
+
+	if (!state->vconn_source ||
+	    state->epr_partner == EPR_PARTNER_DATA ||
+	    state->epr_vconn_wait >= EPR_VCONN_WAIT_MAX)
+		return false;
+
+	if (state->epr_partner == EPR_PARTNER_POWER_ONLY) {
+		CPRINTS("C%d hand VCONN back before EPR entry", port_idx);
+		cypd_write_reg8(PORT_TO_CONTROLLER(port_idx),
+				CCG_PD_CONTROL_REG(PORT_TO_CONTROLLER_PORT(port_idx)),
+				CCG_PD_CMD_TRG_VCONN_SWAP);
+		state->epr_partner = EPR_PARTNER_VCONN_SWAP_SENT;
+	}
+
+	state->epr_vconn_wait++;
+	return true;
+}
+
 void enter_epr_mode(void)
 {
 	int port_idx;
+	bool defer = false;
 
 	__ASSERT(BIT(PD_PORT_COUNT) < EXIT_EPR,
 			"PD port bits must not exceed EXIT_EPR bit in %s.", __func__);
@@ -700,24 +682,11 @@ void enter_epr_mode(void)
 
 			/*
 			 * Layer 1: Pre-EPR VCONN handback.
-			 * If the laptop holds VCONN and the partner's Discover Identity
-			 * indicates a pure power source (no USB host, no USB device, not
-			 * modal), hand VCONN back before initiating EPR entry.
+			 * Wait for SOP Discover Identity (if not yet received) and hand
+			 * VCONN back to pure power sources before initiating EPR entry.
 			 */
-			if (pd_port_states[port_idx].vconn_handback_pending)
-				continue;
-
-			if (pd_port_states[port_idx].vconn_source &&
-			    pd_port_states[port_idx].partner_pure_power_source &&
-			    !pd_port_states[port_idx].vconn_handback_attempted) {
-				CPRINTS("C%d hand VCONN back before EPR entry", port_idx);
-				pd_port_states[port_idx].vconn_handback_pending = true;
-				pd_port_states[port_idx].vconn_handback_attempted = true;
-				cypd_write_reg8(PORT_TO_CONTROLLER(port_idx),
-						CCG_PD_CONTROL_REG(PORT_TO_CONTROLLER_PORT(port_idx)),
-						CCG_PD_CMD_TRG_VCONN_SWAP);
-				hook_call_deferred(&epr_vconn_handback_timeout_deferred_data,
-						   EPR_VCONN_HANDBACK_TIMEOUT);
+			if (epr_wait_for_vconn(port_idx)) {
+				defer = true;
 				continue;
 			}
 
@@ -751,6 +720,9 @@ void enter_epr_mode(void)
 #endif
 		}
 	}
+
+	if (defer)
+		cypd_enter_epr_mode(100);
 }
 DECLARE_DEFERRED(enter_epr_mode);
 

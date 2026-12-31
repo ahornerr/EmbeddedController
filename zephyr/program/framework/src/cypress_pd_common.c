@@ -1157,9 +1157,8 @@ static void clear_port_state(int controller, int port)
 	 * physical CCG_RESPONSE_PORT_DISCONNECT.
 	 */
 	pd_port_states[port_idx].vconn_source = false;
-	pd_port_states[port_idx].vconn_handback_pending = false;
-	pd_port_states[port_idx].vconn_handback_attempted = false;
-	pd_port_states[port_idx].partner_pure_power_source = false;
+	pd_port_states[port_idx].epr_partner = EPR_PARTNER_UNKNOWN;
+	pd_port_states[port_idx].epr_vconn_wait = 0;
 #endif
 	pd_port_states[port_idx].cc = POLARITY_CC1;
 	pd_port_states[port_idx].c_state = 0;
@@ -1910,8 +1909,12 @@ void cypd_handle_vdm(int controller, int port, uint8_t *data, int len)
 				       ((uint32_t)data[11] << 24);
 			int port_idx = (controller << 1) + port;
 
-			pd_port_states[port_idx].partner_pure_power_source =
-				((idh & PD_IDH_NON_POWER_MASK) == 0);
+			if (pd_port_states[port_idx].epr_partner !=
+			    EPR_PARTNER_VCONN_SWAP_SENT) {
+				pd_port_states[port_idx].epr_partner =
+					(idh & PD_IDH_NON_POWER_MASK) ?
+					EPR_PARTNER_DATA : EPR_PARTNER_POWER_ONLY;
+			}
 		}
 	}
 #endif
@@ -2069,7 +2072,8 @@ void cypd_port_int(int controller, int port)
 		     data2[0] == CCG_RESPONSE_HARD_RESET_RX) &&
 		    (((epr_progress_status() & ENTER_EPR) &&
 		      (epr_progress_status() & BIT(port_idx))) ||
-		     pd_port_states[port_idx].vconn_handback_pending)) {
+		     pd_port_states[port_idx].epr_partner ==
+		     EPR_PARTNER_VCONN_SWAP_SENT)) {
 			if (pd_port_states[port_idx].epr_hard_reset_count < UINT8_MAX)
 				pd_port_states[port_idx].epr_hard_reset_count++;
 			CPRINTS("P%d hard reset during EPR entry (%d/%d)",
@@ -2124,13 +2128,9 @@ void cypd_port_int(int controller, int port)
 				MIN(response_len, 32));
 			if (verbose_msg_logging)
 				CPRINTS("P%d SWAP_COMPLETE 0x%02x", port_idx, data2[0]);
-			if (data2[0] == CCG_SWAP_COMPLETE_VCONN_OK) {
+			if (data2[0] == CCG_SWAP_COMPLETE_VCONN_OK)
 				pd_port_states[port_idx].vconn_source =
 					!pd_port_states[port_idx].vconn_source;
-				if (pd_port_states[port_idx].vconn_handback_pending &&
-				    !pd_port_states[port_idx].vconn_source)
-					cypd_epr_vconn_handback_complete(port_idx);
-			}
 		}
 		break;
 #endif /* CONFIG_PD_CCG8_EPR */

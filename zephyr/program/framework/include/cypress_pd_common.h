@@ -257,6 +257,14 @@
 #define PD_IDH_MODAL_OPERATION		BIT(26)
 #define PD_IDH_NON_POWER_MASK \
 	(PD_IDH_USB_HOST | PD_IDH_USB_DEVICE | PD_IDH_MODAL_OPERATION)
+
+/* Partner kind from SOP Discover Identity for pre-EPR VCONN handback */
+enum epr_partner_kind {
+	EPR_PARTNER_UNKNOWN = 0,
+	EPR_PARTNER_POWER_ONLY,
+	EPR_PARTNER_DATA,
+	EPR_PARTNER_VCONN_SWAP_SENT,
+};
 #endif
 
 enum epr_event_type {
@@ -579,9 +587,8 @@ struct pd_port_current_state_t {
 	uint8_t epr_hard_reset_count;
 	bool epr_hard_reset_logged;
 	bool vconn_source;
-	bool vconn_handback_pending;
-	bool vconn_handback_attempted;
-	bool partner_pure_power_source;
+	uint8_t epr_partner;
+	uint8_t epr_vconn_wait;
 #endif
 	int safety_table[TYPEC_SAFETY_LEVEL_COUNT];
 	bool rdo_mismatch;
@@ -1053,13 +1060,6 @@ void clear_erp_progress(void);
  * @param port_idx	PD port index
  */
 void clear_epr_port_progress(int port_idx);
-
-/**
- * Notify EPR state machine that pre-EPR VCONN handback completed
- *
- * @param port_idx	PD port index
- */
-void cypd_epr_vconn_handback_complete(int port_idx);
 
 /**
  * Update EPR Progress status when epr event trigger
